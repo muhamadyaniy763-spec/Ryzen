@@ -1,0 +1,2 @@
+# Ryzen
+SC baru
