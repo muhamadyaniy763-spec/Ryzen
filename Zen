@@ -1,0 +1,433 @@
+-- LocalScript -> StarterPlayer > StarterPlayerScripts
+-- GleepGleep Hub (modular). Every feature lives in its own "FEATURE:" block below.
+--
+-- TO ADD A NEW FEATURE:
+--   1. Copy any "FEATURE:" block and paste it under the last one (above "STAT ENFORCEMENT").
+--   2. Use the helpers: addToggle, addSlider, addButtonRow, addLabel.
+--   3. Done. The panel resizes itself, no positions to calculate.
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+
+-- ========================================================
+-- SETTINGS
+-- ========================================================
+local BASE_WALK, BASE_JUMP = 16, 50 -- Roblox defaults (change if your game uses others)
+local SLIDERS_LOCKED = true         -- true = sliders can't be moved (stay at start value)
+local RGB_SPEED = 0.25              -- RGB cycles per second (lower = slower)
+local UI_SCALE = 1.0                -- UI size (1 = original, 2 = double)
+
+local ON_COLOR = Color3.fromRGB(0, 140, 70)
+local OFF_COLOR = Color3.fromRGB(150, 40, 40)
+
+-- ========================================================
+-- CORE: window, open/close button, drag
+-- ========================================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "GleepGleep Hub"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local PANEL_HEIGHT = 260 -- window height; any extra features scroll
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(240, PANEL_HEIGHT)
+panel.Position = UDim2.fromOffset(20, 80)
+panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Parent = gui
+
+-- Title bar = drag handle (so dragging doesn't fight with scrolling)
+local handle = Instance.new("TextLabel")
+handle.Size = UDim2.new(1, 0, 0, 24)
+handle.BackgroundTransparency = 1
+handle.TextColor3 = Color3.fromRGB(200, 200, 200)
+handle.Font = Enum.Font.GothamBold
+handle.TextSize = 12
+handle.Text = "::: drag here :::"
+handle.Parent = panel
+
+-- Scrolling area that holds every feature (grows as you add more)
+local content = Instance.new("ScrollingFrame")
+content.Position = UDim2.fromOffset(0, 24)
+content.Size = UDim2.new(1, 0, 1, -24)
+content.BackgroundTransparency = 1
+content.BorderSizePixel = 0
+content.ScrollBarThickness = 4
+content.CanvasSize = UDim2.new()
+content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+content.ScrollingDirection = Enum.ScrollingDirection.Y
+content.Parent = panel
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = content
+
+local padding = Instance.new("UIPadding")
+padding.PaddingTop = UDim.new(0, 10)
+padding.PaddingBottom = UDim.new(0, 10)
+padding.PaddingLeft = UDim.new(0, 10)
+padding.PaddingRight = UDim.new(0, 10)
+padding.Parent = content
+
+-- Open/close button (always visible) + RightShift shortcut
+local menuBtn = Instance.new("TextButton")
+menuBtn.Size = UDim2.fromOffset(170, 30)
+menuBtn.Position = UDim2.fromOffset(20, 40)
+menuBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+menuBtn.TextColor3 = Color3.new(1, 1, 1)
+menuBtn.Font = Enum.Font.GothamBold
+menuBtn.TextSize = 14
+menuBtn.Text = "GleepGleep Hub  [-]"
+menuBtn.BorderSizePixel = 0
+menuBtn.Parent = gui
+
+local function setMenuOpen(open)
+	panel.Visible = open
+	menuBtn.Text = open and "GleepGleep Hub  [-]" or "GleepGleep Hub  [+]"
+end
+
+menuBtn.Activated:Connect(function()
+	setMenuOpen(not panel.Visible)
+end)
+
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		setMenuOpen(not panel.Visible)
+	end
+end)
+
+-- Drag the panel (can be locked by the FREEZE UI feature)
+local uiFrozen = false
+local panelDragging = false
+local dragStart, startPos
+
+local function isPointerInput(i)
+	return i.UserInputType == Enum.UserInputType.MouseButton1
+		or i.UserInputType == Enum.UserInputType.Touch
+end
+
+handle.InputBegan:Connect(function(i)
+	if uiFrozen then return end
+	if isPointerInput(i) then
+		panelDragging = true
+		dragStart = i.Position
+		startPos = panel.Position
+	end
+end)
+
+UIS.InputChanged:Connect(function(i)
+	if panelDragging and (i.UserInputType == Enum.UserInputType.MouseMovement
+		or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - dragStart
+		panel.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + d.X,
+			startPos.Y.Scale, startPos.Y.Offset + d.Y
+		)
+	end
+end)
+
+UIS.InputEnded:Connect(function(i)
+	if isPointerInput(i) then panelDragging = false end
+end)
+
+-- ========================================================
+-- HELPERS (use these to build features)
+-- ========================================================
+local order = 0
+local function nextOrder()
+	order += 1
+	return order
+end
+
+local function roundCorners(obj, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = obj
+end
+
+-- Toggle button. onChange(on) is called now and every time it's tapped.
+local function addToggle(name, default, onChange)
+	local on = default
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 28)
+	btn.LayoutOrder = nextOrder()
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.Parent = content
+	roundCorners(btn, 6)
+
+	local function refresh()
+		btn.Text = name .. ": " .. (on and "ON" or "OFF")
+		btn.BackgroundColor3 = on and ON_COLOR or OFF_COLOR
+	end
+
+	btn.Activated:Connect(function()
+		on = not on
+		refresh()
+		onChange(on)
+	end)
+
+	refresh()
+	onChange(on)
+	return btn
+end
+
+-- Slider. onChange(value) is called now and while dragging.
+local function addSlider(name, min, max, default, onChange)
+	local box = Instance.new("Frame")
+	box.Size = UDim2.new(1, 0, 0, 40)
+	box.BackgroundTransparency = 1
+	box.LayoutOrder = nextOrder()
+	box.Parent = content
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 0, 20)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 14
+	label.Parent = box
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(1, 0, 0, 14)
+	bar.Position = UDim2.fromOffset(0, 24)
+	bar.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+	bar.BorderSizePixel = 0
+	bar.Parent = box
+
+	local fill = Instance.new("Frame")
+	fill.Name = "RGBFill" -- the RGB loop colors anything with this name
+	fill.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.Parent = bar
+
+	local function set(value)
+		value = math.clamp(math.round(value), min, max)
+		fill.Size = UDim2.fromScale((value - min) / (max - min), 1)
+		label.Text = string.format("%s: +%d", name, value)
+		onChange(value)
+	end
+
+	local dragging = false
+	local function fromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		set(min + a * (max - min))
+	end
+
+	bar.InputBegan:Connect(function(i)
+		if SLIDERS_LOCKED then return end
+		if isPointerInput(i) then
+			dragging = true
+			fromX(i.Position.X)
+		end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
+			or i.UserInputType == Enum.UserInputType.Touch) then
+			fromX(i.Position.X)
+		end
+	end)
+	UIS.InputEnded:Connect(function(i)
+		if isPointerInput(i) then dragging = false end
+	end)
+
+	set(default)
+end
+
+-- Row of buttons side by side. defs = { {text=, color=, onClick=function(btn) end}, ... }
+local function addButtonRow(defs)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 28)
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = nextOrder()
+	row.Parent = content
+
+	local rowLayout = Instance.new("UIListLayout")
+	rowLayout.FillDirection = Enum.FillDirection.Horizontal
+	rowLayout.Padding = UDim.new(0, 6)
+	rowLayout.Parent = row
+
+	local n = #defs
+	local buttons = {}
+	for i, d in ipairs(defs) do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1 / n, -6 * (n - 1) / n, 1, 0)
+		b.BackgroundColor3 = d.color
+		b.TextColor3 = Color3.new(1, 1, 1)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 13
+		b.Text = d.text
+		b.Parent = row
+		roundCorners(b, 6)
+		b.Activated:Connect(function() d.onClick(b) end)
+		buttons[i] = b
+	end
+	return buttons
+end
+
+-- Plain text label (returns the label so you can change .Text)
+local function addLabel(text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 18)
+	l.BackgroundTransparency = 1
+	l.TextColor3 = Color3.fromRGB(200, 200, 200)
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.Text = text
+	l.LayoutOrder = nextOrder()
+	l.Parent = content
+	return l
+end
+
+-- Briefly show a message on a button, then restore its text
+local function flash(btn, msg, original)
+	btn.Text = msg
+	task.delay(1, function() btn.Text = original end)
+end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- ========================================================
+-- FEATURE: Speed Boost
+-- ========================================================
+local speed = { on = true, amount = 50 }
+addToggle("SPEED BOOST", speed.on, function(v) speed.on = v end)
+addSlider("Speed", 0, 50, speed.amount, function(v) speed.amount = v end)
+
+-- ========================================================
+-- FEATURE: Jump Boost
+-- ========================================================
+local jump = { on = true, amount = 50 }
+addToggle("JUMP BOOST", jump.on, function(v) jump.on = v end)
+addSlider("Jump", 0, 50, jump.amount, function(v) jump.amount = v end)
+
+-- ========================================================
+-- FEATURE: Freeze UI (ON = panel locked in place, OFF = drag to move)
+-- ========================================================
+addToggle("FREEZE UI", false, function(v)
+	uiFrozen = v
+	panelDragging = false
+end)
+
+-- ========================================================
+-- FEATURE: Position (save a spot, go back to it)
+-- ========================================================
+local savedCFrame = nil
+addButtonRow({
+	{
+		text = "SAVE POS", color = Color3.fromRGB(0, 110, 200),
+		onClick = function(btn)
+			local hrp = getRoot()
+			if not hrp then return end
+			savedCFrame = hrp.CFrame
+			flash(btn, "SAVED!", "SAVE POS")
+		end,
+	},
+	{
+		text = "GO TO POS", color = ON_COLOR,
+		onClick = function(btn)
+			local hrp = getRoot()
+			if not hrp then return end
+			if not savedCFrame then
+				flash(btn, "NO POS SAVED", "GO TO POS")
+				return
+			end
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = savedCFrame
+		end,
+	},
+})
+
+-- ========================================================
+-- FEATURE: Live readout (shows your real speed/jump values)
+-- ========================================================
+local readout = addLabel("")
+
+-- >>> ADD NEW FEATURES HERE (copy a block above) <<<
+
+-- ========================================================
+-- STAT ENFORCEMENT (applies Speed + Jump features)
+-- ========================================================
+local function targetWalk()
+	return speed.on and (BASE_WALK + speed.amount) or BASE_WALK
+end
+
+local function targetJump()
+	return jump.on and (BASE_JUMP + jump.amount) or BASE_JUMP
+end
+
+local function applyStats(hum)
+	hum.UseJumpPower = true
+	if hum.WalkSpeed ~= targetWalk() then hum.WalkSpeed = targetWalk() end
+	if hum.JumpPower ~= targetJump() then hum.JumpPower = targetJump() end
+end
+
+-- Re-apply instantly if another script resets the values
+local function hookHumanoid(hum)
+	applyStats(hum)
+	hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function() applyStats(hum) end)
+	hum:GetPropertyChangedSignal("JumpPower"):Connect(function() applyStats(hum) end)
+end
+
+local function onCharacterAdded(char)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if hum then hookHumanoid(hum) end
+end
+
+if player.Character then task.spawn(onCharacterAdded, player.Character) end
+player.CharacterAdded:Connect(onCharacterAdded)
+
+RunService.Heartbeat:Connect(function()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		applyStats(hum)
+		readout.Text = string.format("Speed %d  |  Jump %d", math.round(hum.WalkSpeed), math.round(hum.JumpPower))
+	end
+end)
+
+-- ========================================================
+-- LOOK: rounded corners, RGB border, UI size
+-- ========================================================
+local function addStroke(obj)
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 2
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = obj
+	return stroke
+end
+
+roundCorners(panel, 10)
+roundCorners(menuBtn, 8)
+local panelStroke = addStroke(panel)
+local menuStroke = addStroke(menuBtn)
+
+for _, obj in ipairs({ panel, menuBtn }) do
+	local s = Instance.new("UIScale")
+	s.Scale = UI_SCALE
+	s.Parent = obj
+end
+
+RunService.RenderStepped:Connect(function()
+	local color = Color3.fromHSV((os.clock() * RGB_SPEED) % 1, 1, 1)
+	panelStroke.Color = color
+	menuStroke.Color = color
+	for _, d in ipairs(panel:GetDescendants()) do
+		if d.Name == "RGBFill" then
+			d.BackgroundColor3 = color
+		end
+	end
+end)
