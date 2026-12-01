@@ -1,0 +1,520 @@
+-- ZEN HUB v2 | Fly + Speed + Jump + God Mode + Noclip | Merah Neon
+-- Taruh sebagai LocalScript di StarterGui
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("ZenHub") then playerGui.ZenHub:Destroy() end
+
+local RED = Color3.fromRGB(255, 25, 60)
+local DARK = Color3.fromRGB(14, 2, 6)
+local DARK2 = Color3.fromRGB(32, 6, 12)
+local WHITE = Color3.new(1, 1, 1)
+
+local MINS = 1
+local FLY_MAX = 100        -- fly maksimal 100
+local CAP = 1e9            -- speed jalan & jump: praktis tanpa batas
+
+local state = {
+	flyOn = false, flySpeed = 50,
+	walkSpeed = 16, walkTouched = false,
+	jumpPower = 50, jumpTouched = false,
+	step = 2,
+	god = false, godApplied = false, origMax = 100,
+	noclip = false,
+	lastCF = nil, respawnCF = nil,
+}
+
+---------------------------------------------------------------- helpers
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(o, r) new("UICorner", {CornerRadius = UDim.new(0, r or 8)}, o) end
+local function neon(o, t, tr)
+	return new("UIStroke", {Color = RED, Thickness = t or 1.5, Transparency = tr or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+end
+local function fmt(n) return string.format("%d", n) end
+
+local function getHum()
+	local c = player.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getRoot()
+	local c = player.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function makeDraggable(handle, target)
+	local dragging, startInput, startPos, moved = false, nil, nil, false
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, moved = true, false
+			startInput, startPos = input.Position, target.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	UIS.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startInput
+			if d.Magnitude > 6 then moved = true end
+			if moved then
+				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+					startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end
+	end)
+	return function() return moved end
+end
+
+---------------------------------------------------------------- skala kecepatan fly (1-100)
+-- 1 pelan | 10 lumayan | 30 agak laju | 70 laju | 100 super (kecepatan cahaya)
+local FLY_ANCHORS = {{1, 8}, {10, 40}, {30, 110}, {70, 400}, {100, 1500}}
+local function flyActual(v)
+	for i = 2, #FLY_ANCHORS do
+		local a, b = FLY_ANCHORS[i - 1], FLY_ANCHORS[i]
+		if v <= b[1] then
+			local t = (v - a[1]) / (b[1] - a[1])
+			return a[2] + (b[2] - a[2]) * t
+		end
+	end
+	return FLY_ANCHORS[#FLY_ANCHORS][2]
+end
+
+---------------------------------------------------------------- fly
+local bv, bg, vel = nil, nil, Vector3.zero
+
+local function stopFlyObjects()
+	if bv then bv:Destroy() bv = nil end
+	if bg then bg:Destroy() bg = nil end
+	local hum = getHum()
+	if hum then
+		hum.PlatformStand = false
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end
+
+local function startFlyObjects()
+	local root, hum = getRoot(), getHum()
+	if not root or not hum then return end
+	stopFlyObjects()
+	bv = new("BodyVelocity", {MaxForce = Vector3.new(1e9, 1e9, 1e9), Velocity = Vector3.zero}, root)
+	bg = new("BodyGyro", {MaxTorque = Vector3.new(1e9, 1e9, 1e9), P = 15000, D = 800, CFrame = root.CFrame}, root)
+	hum.PlatformStand = true
+	vel = Vector3.zero
+end
+
+local flySetters = {}
+local function setFly(v)
+	state.flyOn = v
+	if v then startFlyObjects() else stopFlyObjects() end
+	for _, f in ipairs(flySetters) do f(v) end
+end
+
+---------------------------------------------------------------- walk & jump
+local function applyWalk()
+	local hum = getHum()
+	if hum and state.walkTouched then hum.WalkSpeed = state.walkSpeed end
+end
+local function applyJump()
+	local hum = getHum()
+	if hum and state.jumpTouched then
+		hum.UseJumpPower = true
+		hum.JumpPower = state.jumpPower
+	end
+end
+
+---------------------------------------------------------------- god mode
+local GOD_BLOCK = {
+	Enum.HumanoidStateType.Dead,
+	Enum.HumanoidStateType.FallingDown,
+	Enum.HumanoidStateType.Ragdoll,
+}
+local godConn
+local function applyGod()
+	local hum, char = getHum(), player.Character
+	if not hum or not char then return end
+	if godConn then godConn:Disconnect() godConn = nil end
+	if state.god then
+		if not state.godApplied and hum.MaxHealth ~= math.huge then state.origMax = hum.MaxHealth end
+		state.godApplied = true
+		hum.MaxHealth = math.huge
+		hum.Health = math.huge
+		for _, s in ipairs(GOD_BLOCK) do hum:SetStateEnabled(s, false) end
+		godConn = hum.HealthChanged:Connect(function()
+			if state.god and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+		end)
+		local ff = char:FindFirstChild("ZenFF") or Instance.new("ForceField")
+		ff.Name, ff.Visible, ff.Parent = "ZenFF", false, char
+		-- badan berat supaya sulit didorong
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then p.CustomPhysicalProperties = PhysicalProperties.new(50, 0.3, 0, 1, 1) end
+		end
+	elseif state.godApplied then
+		state.godApplied = false
+		for _, s in ipairs(GOD_BLOCK) do hum:SetStateEnabled(s, true) end
+		hum.MaxHealth = state.origMax
+		hum.Health = state.origMax
+		local ff = char:FindFirstChild("ZenFF")
+		if ff then ff:Destroy() end
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then p.CustomPhysicalProperties = nil end
+		end
+	end
+end
+
+---------------------------------------------------------------- GUI root
+local gui = new("ScreenGui", {Name = "ZenHub", ResetOnSpawn = false, IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999}, playerGui)
+
+local openBtn = new("TextButton", {
+	Text = "Zen HUB", Font = Enum.Font.GothamBlack, TextSize = 15, TextColor3 = RED,
+	Size = UDim2.fromOffset(92, 36), Position = UDim2.new(0, 12, 0.35, 0),
+	BackgroundColor3 = DARK, AutoButtonColor = false, Visible = false, ZIndex = 10,
+}, gui)
+round(openBtn, 10); neon(openBtn, 2)
+
+local menu = new("Frame", {
+	Size = UDim2.fromOffset(300, 340), AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = DARK, Visible = false, ZIndex = 5,
+}, gui)
+round(menu, 12); neon(menu, 2)
+
+local titleBar = new("Frame", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = DARK2, ZIndex = 6}, menu)
+round(titleBar, 12)
+new("TextLabel", {Text = "ZEN HUB", Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = RED,
+	BackgroundTransparency = 1, Size = UDim2.new(1, -50, 1, 0), Position = UDim2.fromOffset(14, 0),
+	TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 7}, titleBar)
+local closeBtn = new("TextButton", {Text = "X", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = WHITE,
+	Size = UDim2.fromOffset(28, 28), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+	BackgroundColor3 = RED, AutoButtonColor = false, ZIndex = 7}, titleBar)
+round(closeBtn, 8)
+
+local content = new("ScrollingFrame", {
+	Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 1, -46), BackgroundTransparency = 1,
+	BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = RED,
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 6,
+}, menu)
+new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+	HorizontalAlignment = Enum.HorizontalAlignment.Center}, content)
+new("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 8)}, content)
+
+local function makeRow(text, order)
+	local row = new("Frame", {Size = UDim2.new(1, -16, 0, 42), BackgroundColor3 = DARK2,
+		LayoutOrder = order, ZIndex = 7}, content)
+	round(row, 8); neon(row, 1, 0.55)
+	new("TextLabel", {Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = WHITE,
+		BackgroundTransparency = 1, Size = UDim2.new(0, 110, 1, 0), Position = UDim2.fromOffset(10, 0),
+		TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 8}, row)
+	return row
+end
+
+local function styleToggle(btn, v)
+	btn.Text = v and "ON" or "OFF"
+	btn.BackgroundColor3 = v and RED or DARK
+	btn.TextColor3 = v and WHITE or RED
+end
+
+local function makeToggle(text, order, init, onClick)
+	local row = makeRow(text, order)
+	local btn = new("TextButton", {Font = Enum.Font.GothamBlack, TextSize = 13, AutoButtonColor = false,
+		Size = UDim2.fromOffset(58, 28), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+		BackgroundColor3 = DARK, TextColor3 = RED, ZIndex = 8}, row)
+	round(btn, 6); neon(btn, 1.5)
+	styleToggle(btn, init)
+	btn.Activated:Connect(onClick)
+	return function(v) styleToggle(btn, v) end
+end
+
+-- angka bisa ditambah/dikurang (+/-) dan juga diketik manual (ketuk angkanya)
+local flyBox, walkBox, jumpBox, miniLbl
+local refreshSpeeds
+
+local function makeStepper(text, order, onChange, onSet)
+	local row = makeRow(text, order)
+	local function mk(txt, pos)
+		local b = new("TextButton", {Text = txt, Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = WHITE,
+			Size = UDim2.fromOffset(30, 28), AnchorPoint = Vector2.new(1, 0.5), Position = pos,
+			BackgroundColor3 = RED, AutoButtonColor = true, ZIndex = 8}, row)
+		round(b, 6)
+		return b
+	end
+	local minus = mk("-", UDim2.new(1, -104, 0.5, 0))
+	local val = new("TextBox", {Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = RED, Text = "0",
+		BackgroundColor3 = DARK, ClearTextOnFocus = true, Size = UDim2.fromOffset(58, 28),
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -42, 0.5, 0), ZIndex = 8}, row)
+	round(val, 6); neon(val, 1, 0.4)
+	local plus = mk("+", UDim2.new(1, -8, 0.5, 0))
+	minus.Activated:Connect(function() onChange(-state.step) end)
+	plus.Activated:Connect(function() onChange(state.step) end)
+	val.FocusLost:Connect(function()
+		local n = tonumber(val.Text)
+		if n then onSet(math.floor(n + 0.5)) else refreshSpeeds() end
+	end)
+	return val
+end
+
+---------------------------------------------------------------- setter angka
+local function setFlySpeed(n) state.flySpeed = math.clamp(n, MINS, FLY_MAX) refreshSpeeds() end
+local function setWalk(n)
+	state.walkSpeed = math.clamp(n, MINS, CAP)
+	state.walkTouched = true
+	applyWalk(); refreshSpeeds()
+end
+local function setJump(n)
+	state.jumpPower = math.clamp(n, MINS, CAP)
+	state.jumpTouched = true
+	applyJump(); refreshSpeeds()
+end
+
+refreshSpeeds = function()
+	if flyBox then flyBox.Text = fmt(state.flySpeed) end
+	if miniLbl then miniLbl.Text = fmt(state.flySpeed) end
+	if walkBox then walkBox.Text = fmt(state.walkSpeed) end
+	if jumpBox then jumpBox.Text = fmt(state.jumpPower) end
+end
+
+---------------------------------------------------------------- baris menu
+table.insert(flySetters, makeToggle("Fly", 1, false, function() setFly(not state.flyOn) end))
+
+flyBox = makeStepper("Speed Fly (max 100)", 2,
+	function(d) setFlySpeed(state.flySpeed + d) end, setFlySpeed)
+walkBox = makeStepper("Speed Jalan", 3,
+	function(d) setWalk(state.walkSpeed + d) end, setWalk)
+jumpBox = makeStepper("Jump High", 4,
+	function(d) setJump(state.jumpPower + d) end, setJump)
+
+-- pilihan tambah: 1,2,5,10,20,50,100
+do
+	local row = makeRow("Tambah", 5)
+	local steps = {1, 2, 5, 10, 20, 50, 100}
+	local holder = new("Frame", {Size = UDim2.fromOffset(#steps * 30 - 2, 28), AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0), BackgroundTransparency = 1, ZIndex = 8}, row)
+	new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 2),
+		SortOrder = Enum.SortOrder.LayoutOrder}, holder)
+	local btns = {}
+	local function refreshStep()
+		for n, b in pairs(btns) do
+			local on = (n == state.step)
+			b.BackgroundColor3 = on and RED or DARK
+			b.TextColor3 = on and WHITE or RED
+		end
+	end
+	for i, n in ipairs(steps) do
+		local b = new("TextButton", {Text = tostring(n), Font = Enum.Font.GothamBold, TextSize = 11,
+			Size = UDim2.fromOffset(28, 28), BackgroundColor3 = DARK, TextColor3 = RED,
+			AutoButtonColor = false, LayoutOrder = i, ZIndex = 9}, holder)
+		round(b, 6); neon(b, 1)
+		btns[n] = b
+		b.Activated:Connect(function() state.step = n refreshStep() end)
+	end
+	refreshStep()
+end
+
+local godSet
+godSet = makeToggle("God Mode", 6, false, function()
+	state.god = not state.god
+	godSet(state.god)
+	applyGod()
+end)
+
+local noclipSet
+noclipSet = makeToggle("Noclip", 7, false, function()
+	state.noclip = not state.noclip
+	noclipSet(state.noclip)
+end)
+
+---------------------------------------------------------------- mini panel fly (kecil + transparan)
+local miniFrame = new("Frame", {
+	Size = UDim2.fromOffset(188, 32), Position = UDim2.new(1, -200, 0, 70),
+	BackgroundColor3 = DARK, BackgroundTransparency = 0.55, Visible = false, ZIndex = 20,
+}, gui)
+round(miniFrame, 8); neon(miniFrame, 1.2, 0.3)
+new("TextLabel", {Text = "::", Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = RED,
+	BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 32), Position = UDim2.fromOffset(2, 0), ZIndex = 21}, miniFrame)
+
+local miniFly = new("TextButton", {Font = Enum.Font.GothamBlack, TextSize = 12, AutoButtonColor = false,
+	Size = UDim2.fromOffset(70, 24), Position = UDim2.fromOffset(20, 4), BackgroundColor3 = DARK,
+	BackgroundTransparency = 0.35, TextColor3 = RED, Text = "FLY OFF", ZIndex = 21}, miniFrame)
+round(miniFly, 6); neon(miniFly, 1.2, 0.2)
+table.insert(flySetters, function(v)
+	miniFly.Text = v and "FLY ON" or "FLY OFF"
+	miniFly.BackgroundColor3 = v and RED or DARK
+	miniFly.TextColor3 = v and WHITE or RED
+end)
+miniFly.Activated:Connect(function() setFly(not state.flyOn) end)
+
+local function miniBtn(txt, x)
+	local b = new("TextButton", {Text = txt, Font = Enum.Font.GothamBlack, TextSize = 15, TextColor3 = WHITE,
+		Size = UDim2.fromOffset(22, 24), Position = UDim2.fromOffset(x, 4), BackgroundColor3 = RED,
+		BackgroundTransparency = 0.35, ZIndex = 21}, miniFrame)
+	round(b, 6)
+	return b
+end
+miniBtn("-", 94).Activated:Connect(function() setFlySpeed(state.flySpeed - state.step) end)
+miniLbl = new("TextLabel", {Text = "50", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = RED,
+	BackgroundTransparency = 1, Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(118, 0), ZIndex = 21}, miniFrame)
+miniBtn("+", 152).Activated:Connect(function() setFlySpeed(state.flySpeed + state.step) end)
+makeDraggable(miniFrame, miniFrame)
+
+local miniOn = true
+local miniSet
+miniSet = makeToggle("Mini Fly", 8, true, function()
+	miniOn = not miniOn
+	miniFrame.Visible = miniOn
+	miniSet(miniOn)
+end)
+
+new("TextLabel", {
+	Text = "Fly: 1 pelan | 10 lumayan | 30 agak laju | 70 laju | 100 kecepatan cahaya.\nKetuk angka untuk ketik manual. Speed jalan & jump tanpa batas.",
+	Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Color3.fromRGB(255, 130, 145),
+	TextWrapped = true, BackgroundTransparency = 1, Size = UDim2.new(1, -20, 0, 56),
+	LayoutOrder = 9, ZIndex = 7,
+}, content)
+
+refreshSpeeds()
+
+---------------------------------------------------------------- buka/tutup menu
+local function toggleMenu(v)
+	if v == nil then v = not menu.Visible end
+	menu.Visible = v
+end
+local openMoved = makeDraggable(openBtn, openBtn)
+openBtn.Activated:Connect(function()
+	if not openMoved() then toggleMenu() end
+end)
+closeBtn.Activated:Connect(function() toggleMenu(false) end)
+makeDraggable(titleBar, menu)
+
+---------------------------------------------------------------- loop fisika (sebelum physics step)
+RunService.Stepped:Connect(function()
+	local char, hum, root = player.Character, getHum(), getRoot()
+	if not char or not hum or not root then return end
+
+	-- NOCLIP: tembus benda apapun
+	if state.noclip then
+		for _, p in ipairs(char:GetDescendants()) do
+			if p:IsA("BasePart") then p.CanCollide = false end
+		end
+	end
+
+	if state.god then
+		-- pemain lain tidak bisa menabrak/mendorong
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= player and pl.Character then
+				for _, p in ipairs(pl.Character:GetDescendants()) do
+					if p:IsA("BasePart") then p.CanCollide = false end
+				end
+			end
+		end
+
+		-- simpan posisi aman & selamatkan dari void
+		if root.Position.Y < workspace.FallenPartsDestroyHeight + 40 and state.lastCF then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.CFrame = state.lastCF
+		elseif hum.Health > 0 and hum.FloorMaterial ~= Enum.Material.Air then
+			state.lastCF = root.CFrame
+		end
+
+		-- anti geser: gerakan hanya dari diri sendiri (jalan/lari/lompat); fly dikecualikan
+		if not state.flyOn and not hum.SeatPart then
+			local v = root.AssemblyLinearVelocity
+			local want = hum.MoveDirection * hum.WalkSpeed
+			local maxUp
+			if hum.UseJumpPower then
+				maxUp = hum.JumpPower + 5
+			else
+				maxUp = math.sqrt(2 * workspace.Gravity * hum.JumpHeight) + 5
+			end
+			root.AssemblyLinearVelocity = Vector3.new(want.X, math.min(v.Y, maxUp), want.Z)
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+end)
+
+---------------------------------------------------------------- loop render (fly + enforce)
+RunService.RenderStepped:Connect(function(dt)
+	local hum, root = getHum(), getRoot()
+	if not hum or not root then return end
+
+	if state.walkTouched and hum.WalkSpeed ~= state.walkSpeed then
+		hum.WalkSpeed = state.walkSpeed
+	end
+	if state.jumpTouched and (hum.JumpPower ~= state.jumpPower or not hum.UseJumpPower) then
+		hum.UseJumpPower = true
+		hum.JumpPower = state.jumpPower
+	end
+	if state.god and hum.Health < hum.MaxHealth then
+		hum.Health = hum.MaxHealth
+	end
+
+	if state.flyOn and bv and bg then
+		local cam = workspace.CurrentCamera
+		local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		local flatRight = Vector3.new(right.X, 0, right.Z)
+		flatLook = flatLook.Magnitude > 0.01 and flatLook.Unit or Vector3.zero
+		flatRight = flatRight.Magnitude > 0.01 and flatRight.Unit or Vector3.zero
+
+		-- analog dipetakan ke arah kamera (terbang ikut kemiringan kamera)
+		local md = hum.MoveDirection
+		local dir = look * md:Dot(flatLook) + right * md:Dot(flatRight)
+
+		if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+		if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+
+		if dir.Magnitude > 1 then dir = dir.Unit end
+		vel = vel:Lerp(dir * flyActual(state.flySpeed), 1 - math.exp(-dt * 7))
+		bv.Velocity = vel
+
+		if flatLook.Magnitude > 0 then
+			local face = CFrame.lookAt(Vector3.zero, Vector3.new(look.X, look.Y * 0.6, look.Z))
+			bg.CFrame = bg.CFrame:Lerp(face, 1 - math.exp(-dt * 12))
+		end
+	end
+end)
+
+-- shortcut PC: F = fly, N = noclip
+UIS.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.F then
+		setFly(not state.flyOn)
+	elseif input.KeyCode == Enum.KeyCode.N then
+		state.noclip = not state.noclip
+		noclipSet(state.noclip)
+	end
+end)
+
+---------------------------------------------------------------- respawn
+player.CharacterRemoving:Connect(function()
+	state.respawnCF = state.god and state.lastCF or nil
+end)
+
+player.CharacterAdded:Connect(function(char)
+	char:WaitForChild("Humanoid")
+	local root = char:WaitForChild("HumanoidRootPart")
+	task.wait(0.3)
+	if state.respawnCF then
+		root.CFrame = state.respawnCF   -- respawn di tempat terakhir
+		state.respawnCF = nil
+	end
+	applyWalk()
+	applyJump()
+	applyGod()
+	if state.flyOn then startFlyObjects() end
+end)
+
+---------------------------------------------------------------- INTRO
+local intro = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 100}, gui)
+local iTitle = new("TextLabel", {Text = "ZEN HUB", Font = Enum.Font.GothamBlack
